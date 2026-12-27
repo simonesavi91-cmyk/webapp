@@ -1,5 +1,5 @@
-streamlit
-yfinance
-pandas
-numpy
-google-genai
+streamlit>=1.50,<2
+yfinance>=1.0,<2
+pandas>=2.2,<4
+numpy>=2.0,<3
+google-genai>=1.0,<4
