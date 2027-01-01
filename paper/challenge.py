@@ -4,6 +4,9 @@ Conto A (Aster): ogni giorno alle 00:00 UTC 4 operazioni da 200 USDT a leva 4x, 
 che si sono mossi di più il giorno prima, nella stessa direzione. Target 3,5%, stop 7%, chiusura a fine giornata.
 Conto B (Hyperliquid): trend lento, canali 30-100 giorni sulle 30 coin più scambiate, volatilità 20%, senza leva.
 
+Conto C (Aster, aggiunto dopo): le stesse scelte del conto A, ma solo se Bitcoin il giorno prima si è mosso
+nella stessa direzione. Le operazioni scartate non vengono sostituite.
+
 Regole congelate all'avvio. Ogni esecuzione elabora i giorni UTC conclusi e mancanti, poi annota le posizioni di oggi.
 Uso: python paper/challenge.py [--dir CARTELLA] [--start AAAA-MM-GG]
 """
@@ -84,6 +87,13 @@ def pick_a(daily, day):
     return [(symbol, int(np.sign(move[symbol]))) for symbol in best]
 
 
+def pick_c(daily, day):
+    """Le scelte del conto A concordi con la direzione di Bitcoin del giorno prima."""
+    bar = daily["BTCUSDT"].loc[day - DAY]
+    return [(symbol, side) for symbol, side in pick_a(daily, day) if side * (bar["c"] - bar["o"]) > 0]
+
+
+@lru_cache(maxsize=None)
 def trade_a(symbol, side, day):
     bars = get(f"{ASTER}klines?symbol={symbol}&interval=1h&limit=24&startTime={ms(day)}&endTime={ms(day + DAY) - 1}")
     if not bars:
@@ -178,6 +188,30 @@ def result_b(daily, weights, previous, day, first, today):
 
 
 # ---------- Registro ----------
+def slots(equity):
+    return min(SLOTS, int(max(equity, 0) // MARGIN))  # senza margine non si apre
+
+
+def run_trades(picks, day):
+    rows = []
+    for symbol, side in picks:
+        result = trade_a(symbol, side, day)
+        if result:
+            rows.append({"giorno": day.date(), "contratto": symbol, "lato": "long" if side > 0 else "short", **result})
+    return rows
+
+
+def labels(picks):
+    return [f"{s} {'long' if z > 0 else 'short'}" for s, z in picks]
+
+
+def report(name, frame):
+    curve, pnl = frame[f"{name}_conto"], frame[f"{name}_usdt"]
+    drop = (curve / np.maximum(curve.cummax(), CAPITAL) - 1).min()
+    print(f"Conto {name}: {curve.iloc[-1]:.2f} USDT | media {pnl.mean():+.2f}/giorno | giorni a +30: "
+          f"{(pnl >= 30).sum()}/{len(frame)} | peggior giorno {pnl.min():.2f} | calo massimo {drop:.1%}")
+
+
 def append(path, rows):
     if rows:
         pd.DataFrame(rows).to_csv(path, mode="a", header=not path.exists(), index=False, float_format="%.6g")
@@ -196,6 +230,9 @@ def main():
     else:
         start = pd.Timestamp(args.start) if args.start else today + DAY
         state = {"inizio": str(start.date()), "prossimo": str(start.date()), "A": CAPITAL, "B": CAPITAL, "pesi_B": {}}
+    if "C" not in state:  # aggiunto a sfida iniziata: parte dalla prima giornata non ancora cominciata
+        state["C"], state["inizio_C"] = CAPITAL, args.start or str((today + DAY).date())
+    start_c = pd.Timestamp(state["inizio_C"])
     start, day = pd.Timestamp(state["inizio"]), pd.Timestamp(state["prossimo"])
     finish = start + DAYS * DAY
     if today < start:
@@ -206,14 +243,17 @@ def main():
     hl, names = hl_daily(day, today, state["pesi_B"])
     aster = aster_daily(day, today, names)
     trades, balance, first = [], [], day
+    trades_c, balance_c = [], []
     while day < min(today, finish, first + 20 * DAY):  # recuperi più lunghi: rilanciare
-        slots = min(SLOTS, int(max(state["A"], 0) // MARGIN))  # senza margine non si apre
-        for symbol, side in pick_a(aster, day)[:slots]:
-            result = trade_a(symbol, side, day)
-            if result:
-                trades.append({"giorno": day.date(), "contratto": symbol, "lato": "long" if side > 0 else "short",
-                               **result})
-        pnl_a = sum(t["usdt"] for t in trades if t["giorno"] == day.date())
+        done = run_trades(pick_a(aster, day)[:slots(state["A"])], day)
+        trades += done
+        pnl_a = sum(t["usdt"] for t in done)
+        if day >= start_c:
+            done = run_trades(pick_c(aster, day)[:slots(state["C"])], day)
+            trades_c += done
+            pnl_c = sum(t["usdt"] for t in done)
+            state["C"] += pnl_c
+            balance_c.append({"giorno": day.date(), "C_usdt": pnl_c, "C_conto": state["C"], "operazioni": len(done)})
         weights, previous = weights_b(hl, day), pd.Series(state["pesi_B"], dtype=float)
         pnl_b = state["B"] * result_b(hl, weights, previous, day, first, today)
         state["A"], state["B"] = state["A"] + pnl_a, state["B"] + pnl_b
@@ -224,12 +264,14 @@ def main():
     state["prossimo"] = str(day.date())
     append(args.dir / "operazioni_A.csv", trades)
     append(args.dir / "saldi.csv", balance)
+    append(args.dir / "operazioni_C.csv", trades_c)
+    append(args.dir / "saldi_C.csv", balance_c)
 
     if day == today and day < finish:  # posizioni di oggi, scritte prima di conoscerne l'esito
-        slots = min(SLOTS, int(max(state["A"], 0) // MARGIN))
         now = weights_b(hl, day)
         state["oggi"] = {"giorno": str(day.date()),
-                         "A": [f"{s} {'long' if z > 0 else 'short'}" for s, z in pick_a(aster, day)[:slots]],
+                         "A": labels(pick_a(aster, day)[:slots(state["A"])]),
+                         "C": labels(pick_c(aster, day)[:slots(state["C"])]) if day >= start_c else "non ancora partito",
                          "B": {k: round(float(x), 3) for k, x in now.items() if abs(x) > 1e-3}}
     else:
         state.pop("oggi", None)
@@ -239,12 +281,14 @@ def main():
     if log.exists():
         s = pd.read_csv(log)
         print(s.tail(7).round(2).to_string(index=False))
-        for k in "AB":
-            curve = s[f"{k}_conto"]
-            drop = (curve / np.maximum(curve.cummax(), CAPITAL) - 1).min()
-            print(f"Conto {k}: {curve.iloc[-1]:.2f} USDT | media {s[f'{k}_usdt'].mean():+.2f}/giorno | "
-                  f"giorni a +30: {(s[f'{k}_usdt'] >= 30).sum()}/{len(s)} | peggior giorno {s[f'{k}_usdt'].min():.2f} | "
-                  f"calo massimo {drop:.1%}")
+        report("A", s)
+        report("B", s)
+        log_c = args.dir / "saldi_C.csv"
+        if log_c.exists():
+            c = pd.read_csv(log_c)
+            report("C", c)
+            same = s[s["giorno"] >= state["inizio_C"]]["A_usdt"].sum()
+            print(f"Dal {state['inizio_C']}: A {same:+.2f}, C {c['C_usdt'].sum():+.2f} ({c['operazioni'].sum()} operazioni)")
         print(f"Giorno {len(s)} di {DAYS}")
     print("Oggi:", json.dumps(state.get("oggi", "prova conclusa"), ensure_ascii=False))
 
