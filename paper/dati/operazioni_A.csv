@@ -15,3 +15,7 @@ giorno,contratto,lato,ingresso,uscita,esito,usdt
 2026-12-31,INITUSDT,long,0.1944,0.180792,Stop,-57.6
 2026-12-31,ZECUSDT,long,974.88,1009,Target,26.4
 2026-12-31,TAOUSDT,short,156.6,155.88,Fine giornata,2.29672
+2027-01-01,WLDUSDT,short,0.2253,0.241071,Stop,-57.6
+2027-01-01,ONDOUSDT,short,0.1344,0.1356,Fine giornata,-8.61936
+2027-01-01,1000PEPEUSDT,short,0.0037193,0.00358912,Target,26.1974
+2027-01-01,WLFIUSDT,short,0.00635,0.00636,Fine giornata,-3.07673
